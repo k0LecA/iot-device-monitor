@@ -2,9 +2,34 @@
 #include <time.h>
 #include <mosquitto.h>
 #include <cjson/cJSON.h>
+#include <string.h> //strlen
+
+void publish_alert(struct mosquitto *mosq,
+                   const char *device_id,
+                   const char *alert_type,
+                   double value,
+                   double timestamp) {
+    cJSON *json = cJSON_CreateObject();
+
+    cJSON_AddStringToObject(json, "device_id", device_id);
+    cJSON_AddStringToObject(json, "alert", alert_type);
+    cJSON_AddNumberToObject(json, "value", value);
+    cJSON_AddNumberToObject(json, "timestamp", timestamp);
+
+    char *json_str = cJSON_PrintUnformatted(json);
+
+    char topic[256];
+    snprintf(topic, sizeof(topic), "iot/devices/%s/alert", device_id);
+
+    mosquitto_publish(mosq, NULL, topic, strlen(json_str),
+                      json_str, 0, false);
+
+    cJSON_free(json_str);
+    cJSON_Delete(json);
+}
 
 void on_message(struct mosquitto *mosq, void *obj, const struct mosquitto_message *msg) {
-    (void)mosq;
+    //(void)mosq;
     (void)obj;
     //printf("Topic: %s\n", msg->topic);
     //printf("Message: %.*s\n", msg->payloadlen, (char *)msg->payload);
@@ -39,11 +64,24 @@ void on_message(struct mosquitto *mosq, void *obj, const struct mosquitto_messag
     }
 
     printf("[%s] Device: %s\n", time_str, device_id->valuestring);
-    printf("Temperature: %.2f°C\nHumidity: %.2f%%\nBattery: %d%%\n", temperature->valuedouble, humidity->valuedouble, battery->valueint);
-
+    printf("%-13s %.2f°C\n", "Temperature:", temperature->valuedouble);
+    printf("%-13s %.2f%%\n", "Humidity:", humidity->valuedouble);
+    printf("%-13s %d%%\n", "Battery:", battery->valueint);    
+    if(temperature->valuedouble > 30.0) {
+        printf("Warning: High temperature detected!\n");
+        publish_alert(mosq,device_id->valuestring,"HIGH_TEMP",temperature->valuedouble,timestamp->valuedouble);
+    }
+    if(humidity->valuedouble > 80.0) {
+        printf("Warning: High humidity detected!\n");
+    }
+    if(battery->valueint < 20) {
+        printf("Warning: Low battery level detected!\n");
+    }
     printf("\n");
+
     cJSON_Delete(json);
 }
+
 
 int main(void) {
     mosquitto_lib_init();
