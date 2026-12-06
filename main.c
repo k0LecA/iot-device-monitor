@@ -4,6 +4,49 @@
 #include <cjson/cJSON.h>
 #include <string.h> //strlen
 
+void on_connect(struct mosquitto *mosq, void *obj, int rc) {
+    (void)obj;
+
+    if (rc != 0) {
+        fprintf(stderr, "Connection failed: %s\n", mosquitto_connack_string(rc));
+        return;
+    }
+
+    printf("Connected to MQTT broker\n");
+
+    rc = mosquitto_subscribe(mosq, NULL, "iot/devices/+/telemetry", 0);
+
+    if (rc != MOSQ_ERR_SUCCESS) {
+        fprintf(stderr, "Subscription failed: %s\n", mosquitto_strerror(rc));
+    }
+}
+
+void on_disconnect(struct mosquitto *mosq, void *obj, int rc) {
+    (void)mosq;
+    (void)obj;
+
+    if (rc != 0) {
+        fprintf(stderr, "Connection lost: %s\n", mosquitto_strerror(rc));
+        printf("Waiting for automatic reconnection...\n");
+    } else {
+        printf("Disconnected normally\n");
+    }
+}
+
+void on_subscribe(struct mosquitto *mosq, void *obj, int mid, int qos_count, const int *granted_qos) {
+    (void)mosq;
+    (void)obj;
+    (void)mid;
+
+    for (int i = 0; i < qos_count; i++) {
+        if (granted_qos[0] == 128) {
+            printf("Subscription rejected\n");
+        } else {
+            printf("Subscribed with QoS %d\n", granted_qos[0]);
+        }
+    }
+}
+
 void publish_alert(struct mosquitto *mosq,
                    const char *device_id,
                    const char *alert_type,
@@ -21,8 +64,7 @@ void publish_alert(struct mosquitto *mosq,
     char topic[256];
     snprintf(topic, sizeof(topic), "iot/devices/%s/alert", device_id);
 
-    mosquitto_publish(mosq, NULL, topic, strlen(json_str),
-                      json_str, 0, false);
+    mosquitto_publish(mosq, NULL, topic, strlen(json_str), json_str, 0, false);
 
     cJSON_free(json_str);
     cJSON_Delete(json);
@@ -87,23 +129,37 @@ int main(void) {
     mosquitto_lib_init();
 
     struct mosquitto *mosq = mosquitto_new(NULL, true, NULL);
-    if(mosq == NULL ){
-        printf("Failed to create mosquitto instance\n");
+
+    if (mosq == NULL) {
+        fprintf(stderr, "Failed to create mosquitto\n");
+        mosquitto_lib_cleanup();
         return 1;
     }
 
+    mosquitto_connect_callback_set(mosq, on_connect);
+    mosquitto_disconnect_callback_set(mosq, on_disconnect);
+    mosquitto_subscribe_callback_set(mosq, on_subscribe);
+    mosquitto_message_callback_set(mosq, on_message);
 
-    int rc = mosquitto_connect(mosq, "localhost", 1883, 60);
-    if(rc==MOSQ_ERR_SUCCESS){
-        printf("Connected to MQTT broker\n");
-    } else {
-        printf("Failed to connect to MQTT broker\n");
+    mosquitto_reconnect_delay_set(mosq, 1, 30, true);
+
+    int rc = mosquitto_connect_async(mosq, "localhost", 1883, 60);
+
+    if (rc != MOSQ_ERR_SUCCESS) {
+        fprintf(stderr, "Connection setup failed: %s\n", mosquitto_strerror(rc));
+        mosquitto_destroy(mosq);
+        mosquitto_lib_cleanup();
+        return 1;
     }
 
-    mosquitto_subscribe(mosq, NULL, "iot/devices/+/telemetry", 0);
+    rc = mosquitto_loop_start(mosq);
 
-    mosquitto_message_callback_set(mosq, on_message);
-    mosquitto_loop_start(mosq);
+    if (rc != MOSQ_ERR_SUCCESS) {
+        fprintf(stderr, "Network loop failed: %s\n", mosquitto_strerror(rc));
+        mosquitto_destroy(mosq);
+        mosquitto_lib_cleanup();
+        return 1;
+    }
 
     printf("Press Enter to exit...\n");
     getchar();
