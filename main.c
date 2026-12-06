@@ -5,6 +5,8 @@
 #include <string.h> //strlen
 #include <stdlib.h>
 #include <getopt.h>
+#include <signal.h>
+#include <pthread.h>
 
 void on_connect(struct mosquitto *mosq, void *obj, int rc) {
     (void)obj;
@@ -139,6 +141,15 @@ void on_message(struct mosquitto *mosq, void *obj, const struct mosquitto_messag
 
 
 int main(int argc, char *argv[]) {
+    sigset_t signals;
+
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGINT);
+
+    if (pthread_sigmask(SIG_BLOCK, &signals, NULL) != 0) {
+        fprintf(stderr, "Failed to configure signal handling\n");
+        return 1;
+    }
     const char *host = "localhost";
     int port=1883;
     const char *outfile = NULL;
@@ -219,15 +230,23 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    printf("Press Enter to exit...\n");
-    getchar();
+    printf("Press Ctrl+C to exit...\n");
+
+    int sig;
+    int signal_rc = sigwait(&signals, &sig);
+
+    printf("\nShutting down...\n");
 
     mosquitto_disconnect(mosq);
     mosquitto_loop_stop(mosq, false);
     mosquitto_destroy(mosq);
     mosquitto_lib_cleanup();
+
     if (file != NULL) {
         fclose(file);
     }
-    return 0;
+
+    printf("Shutdown complete\n");
+
+    return signal_rc == 0 ? 0 : 1;
 }
