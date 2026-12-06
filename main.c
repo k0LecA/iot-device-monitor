@@ -3,6 +3,8 @@
 #include <mosquitto.h>
 #include <cjson/cJSON.h>
 #include <string.h> //strlen
+#include <stdlib.h>
+#include <getopt.h>
 
 void on_connect(struct mosquitto *mosq, void *obj, int rc) {
     (void)obj;
@@ -71,8 +73,10 @@ void publish_alert(struct mosquitto *mosq,
 }
 
 void on_message(struct mosquitto *mosq, void *obj, const struct mosquitto_message *msg) {
+    FILE *file = obj;
+
     //(void)mosq;
-    (void)obj;
+    //(void)obj;
     //printf("Topic: %s\n", msg->topic);
     //printf("Message: %.*s\n", msg->payloadlen, (char *)msg->payload);
     cJSON *json = cJSON_ParseWithLength(msg->payload, msg->payloadlen);
@@ -108,7 +112,16 @@ void on_message(struct mosquitto *mosq, void *obj, const struct mosquitto_messag
     printf("[%s] Device: %s\n", time_str, device_id->valuestring);
     printf("%-13s %.2f°C\n", "Temperature:", temperature->valuedouble);
     printf("%-13s %.2f%%\n", "Humidity:", humidity->valuedouble);
-    printf("%-13s %d%%\n", "Battery:", battery->valueint);    
+    printf("%-13s %d%%\n", "Battery:", battery->valueint);  
+    
+    if (file != NULL) {
+        fprintf(file,"[%s] Device: %s\n", time_str, device_id->valuestring);
+        fprintf(file,"%-13s %.2f°C\n", "Temperature:", temperature->valuedouble);
+        fprintf(file,"%-13s %.2f%%\n", "Humidity:", humidity->valuedouble);
+        fprintf(file,"%-13s %d%%\n", "Battery:", battery->valueint);  
+        fflush(file);
+    }
+
     if(temperature->valuedouble > 30.0) {
         printf("Warning: High temperature detected!\n");
         publish_alert(mosq,device_id->valuestring,"HIGH_TEMP",temperature->valuedouble,timestamp->valuedouble);
@@ -125,13 +138,52 @@ void on_message(struct mosquitto *mosq, void *obj, const struct mosquitto_messag
 }
 
 
-int main(void) {
+int main(int argc, char *argv[]) {
+    const char *host = "localhost";
+    int port=1883;
+    const char *outfile = NULL;
+    FILE *file = NULL;
+    int opt;
+    while ((opt = getopt(argc, argv, "H:P:o:h")) != -1) {
+        switch (opt) {
+            case 'H':
+                host = optarg;
+                break;
+            case 'P':
+                port = atoi(optarg);
+                break;
+            case 'o':
+                outfile = optarg;
+                break;
+            case 'h':
+                printf("Usage: %s [options]\n", argv[0]);
+                printf("  -H <host>  MQTT broker address\n");
+                printf("  -h         Display help\n");
+                printf("  -o <file>  Enable logging to an output file\n");
+                return 0;
+            default:
+                return 1;
+        }
+    }
+
+    if (outfile != NULL) {
+        file = fopen(outfile, "a");
+
+        if (file == NULL) {
+            perror("Failed to open output file");
+            return 1;
+        }
+    }
+
     mosquitto_lib_init();
 
-    struct mosquitto *mosq = mosquitto_new(NULL, true, NULL);
+    struct mosquitto *mosq = mosquitto_new(NULL, true, file);
 
     if (mosq == NULL) {
         fprintf(stderr, "Failed to create mosquitto\n");
+        if (file != NULL) {
+            fclose(file);
+        }
         mosquitto_lib_cleanup();
         return 1;
     }
@@ -143,12 +195,15 @@ int main(void) {
 
     mosquitto_reconnect_delay_set(mosq, 1, 30, true);
 
-    int rc = mosquitto_connect_async(mosq, "localhost", 1883, 60);
+    int rc = mosquitto_connect_async(mosq, host, port, 60);
 
     if (rc != MOSQ_ERR_SUCCESS) {
         fprintf(stderr, "Connection setup failed: %s\n", mosquitto_strerror(rc));
         mosquitto_destroy(mosq);
         mosquitto_lib_cleanup();
+        if (file != NULL) {
+            fclose(file);
+        }
         return 1;
     }
 
@@ -156,6 +211,9 @@ int main(void) {
 
     if (rc != MOSQ_ERR_SUCCESS) {
         fprintf(stderr, "Network loop failed: %s\n", mosquitto_strerror(rc));
+        if (file != NULL) {
+            fclose(file);
+        }
         mosquitto_destroy(mosq);
         mosquitto_lib_cleanup();
         return 1;
@@ -168,6 +226,8 @@ int main(void) {
     mosquitto_loop_stop(mosq, false);
     mosquitto_destroy(mosq);
     mosquitto_lib_cleanup();
-
+    if (file != NULL) {
+        fclose(file);
+    }
     return 0;
 }
